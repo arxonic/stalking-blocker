@@ -16,10 +16,10 @@ import (
 
 var stdin = bufio.NewReader(os.Stdin)
 
-// terminalAuth — вход в существующий аккаунт: телефон, код, пароль 2FA.
+// terminalAuth — вход в существующий аккаунт через терминал.
 type terminalAuth struct {
 	phone string
-	// connected закрывается, когда Telegram ответил и начался вход.
+	// connected закрывается, когда Telegram ответил на первый запрос.
 	connected chan struct{}
 	once      *sync.Once
 }
@@ -28,10 +28,14 @@ func newTerminalAuth(phone string) terminalAuth {
 	return terminalAuth{phone: phone, connected: make(chan struct{}), once: &sync.Once{}}
 }
 
+func (a terminalAuth) markConnected() {
+	a.once.Do(func() {
+		close(a.connected)
+		fmt.Println("Связь с Telegram есть.")
+	})
+}
+
 func (a terminalAuth) Phone(context.Context) (string, error) {
-	// Сюда доходим, только когда Telegram уже ответил на первый запрос.
-	a.once.Do(func() { close(a.connected) })
-	fmt.Println("Связь с Telegram есть.")
 	if a.phone != "" {
 		fmt.Printf("Запрашиваю код для %s…\n", a.phone)
 		return a.phone, nil
@@ -65,7 +69,8 @@ func (terminalAuth) SignUp(context.Context) (auth.UserInfo, error) {
 func describeSentCode(t tg.AuthSentCodeTypeClass) string {
 	switch t.(type) {
 	case *tg.AuthSentCodeTypeApp:
-		return "\nКод отправлен в Telegram на другом вашем устройстве: чат «Telegram» с синей галочкой."
+		return "\nКод отправлен в Telegram на другом вашем устройстве: чат «Telegram» с синей галочкой.\n" +
+			"Если он не пришёл, прервите (Ctrl+C) и войдите по QR-коду: blocker login"
 	case *tg.AuthSentCodeTypeSMS, *tg.AuthSentCodeTypeFirebaseSMS, *tg.AuthSentCodeTypeSMSWord, *tg.AuthSentCodeTypeSMSPhrase:
 		return "\nКод отправлен по SMS."
 	case *tg.AuthSentCodeTypeCall:

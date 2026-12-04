@@ -1,7 +1,8 @@
 // Команда blocker автоматически блокирует в Telegram новые аккаунты
 // преследователя и сохраняет переписку как доказательство.
 //
-//	blocker login        — войти в аккаунт (один раз, интерактивно)
+//	blocker login        — войти в аккаунт по QR-коду (один раз)
+//	blocker login code   — войти по коду из Telegram или SMS
 //	blocker run          — работать постоянно
 //	blocker test "Имя"   — проверить, сработают ли правила на имя
 package main
@@ -22,6 +23,7 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/telegram/updates"
 	"github.com/gotd/td/telegram/updates/hook"
@@ -34,7 +36,8 @@ import (
 )
 
 const usage = `Использование:
-  blocker login        войти в аккаунт Telegram (один раз)
+  blocker login        войти в аккаунт Telegram по QR-коду (один раз)
+  blocker login code   войти по коду из Telegram или SMS
   blocker run          запустить блокировщик
   blocker test "Имя"   проверить правила для имени
 
@@ -61,7 +64,15 @@ func main() {
 	case "run":
 		err = run(ctx, cfg, log)
 	case "login":
-		err = login(ctx, cfg)
+		method := "qr"
+		if len(os.Args) > 2 {
+			method = os.Args[2]
+		}
+		if method != "qr" && method != "code" {
+			fmt.Fprintln(os.Stderr, usage)
+			os.Exit(2)
+		}
+		err = login(ctx, cfg, method)
 	case "test":
 		err = testNames(cfg, os.Args[2:])
 	default:
@@ -128,7 +139,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	})
 }
 
-func login(ctx context.Context, cfg *config.Config) error {
+func login(ctx context.Context, cfg *config.Config, method string) error {
 	if err := cfg.RequireTelegram(); err != nil {
 		return err
 	}
@@ -140,7 +151,12 @@ func login(ctx context.Context, cfg *config.Config) error {
 	// AUTH_KEY_UNREGISTERED: «сессия ещё не вошла»), и они перебивают
 	// подсказки. Показываем только ошибки, а про долгое молчание Telegram
 	// сообщаем сами.
-	client := newClient(cfg, telegram.Options{Logger: gotdLogger("telegram", slog.LevelError)})
+	dispatcher := tg.NewUpdateDispatcher()
+	loggedIn := qrlogin.OnLoginToken(dispatcher) // сигнал «QR отсканирован»
+	client := newClient(cfg, telegram.Options{
+		Logger:        gotdLogger("telegram", slog.LevelError),
+		UpdateHandler: dispatcher,
+	})
 	ta := newTerminalAuth(cfg.Telegram.Phone)
 	go func() {
 		select {
@@ -153,9 +169,27 @@ func login(ctx context.Context, cfg *config.Config) error {
 		}
 	}()
 	return client.Run(ctx, func(ctx context.Context) error {
-		flow := auth.NewFlow(ta, auth.SendCodeOptions{})
-		if err := client.Auth().IfNecessary(ctx, flow); err != nil {
-			return fmt.Errorf("вход: %w", err)
+		status, err := client.Auth().Status(ctx)
+		if err != nil {
+			return fmt.Errorf("проверка сессии: %w", err)
+		}
+		ta.markConnected()
+		if status.Authorized {
+			fmt.Println("Вход уже выполнен, повторять не нужно.")
+		} else if method == "code" {
+			if err := auth.NewFlow(ta, auth.SendCodeOptions{}).Run(ctx, client.Auth()); err != nil {
+				return fmt.Errorf("вход: %w", err)
+			}
+		} else {
+			// Вход по QR не зависит от доставки кода: телефон, где Telegram
+			// уже открыт, сам подтверждает новое устройство.
+			qr := qrlogin.NewQR(client.API(), cfg.Telegram.APIID, cfg.Telegram.APIHash, qrlogin.Options{
+				Migrate:  client.MigrateTo,
+				Password: ta.Password,
+			})
+			if _, err := qr.Auth(ctx, loggedIn, showQR); err != nil {
+				return fmt.Errorf("вход по QR: %w", err)
+			}
 		}
 		self, err := client.Self(ctx)
 		if err != nil {
