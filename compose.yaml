@@ -1,0 +1,17 @@
+services:
+  blocker:
+    build: .
+    image: stalking-blocker
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # Сессия Telegram, база и скачанные медиа. Папка должна принадлежать
+      # пользователю 10001: sudo chown 10001:10001 data
+      - ./data:/data
+      - ./config.yaml:/config/config.yaml:ro
+    command: ["run"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
