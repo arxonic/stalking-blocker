@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -100,15 +101,21 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 
 	dispatcher := tg.NewUpdateDispatcher()
 	gaps := updates.New(updates.Config{
-		Handler: dispatcher,
-		Logger:  gotdLogger("updates", slog.LevelWarn),
+		Handler: telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
+			logUpdates(ctx, log, "обновление передано обработчику", u)
+			return dispatcher.Handle(ctx, u)
+		}),
+		Logger: gotdLogger("updates", slog.LevelWarn),
 	})
 	waiter := floodwait.NewWaiter().WithCallback(func(_ context.Context, w floodwait.FloodWait) {
 		log.Warn("Telegram просит подождать (FLOOD_WAIT)", "method", w.Name, "duration", w.Duration)
 	})
 	client := newClient(cfg, telegram.Options{
-		UpdateHandler: gaps,
-		Middlewares:   []telegram.Middleware{waiter, hook.UpdateHook(gaps.Handle)},
+		UpdateHandler: telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
+			logUpdates(ctx, log, "обновление от Telegram", u)
+			return gaps.Handle(ctx, u)
+		}),
+		Middlewares: []telegram.Middleware{waiter, hook.UpdateHook(gaps.Handle)},
 	})
 
 	return waiter.Run(ctx, func(ctx context.Context) error {
@@ -133,7 +140,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 
 			log.Info("блокировщик запущен", "user_id", self.ID, "dry_run", cfg.DryRun, "transport", cfg.Telegram.Transport)
 			return gaps.Run(ctx, client.API(), self.ID, updates.AuthOptions{
-				OnStart: func(context.Context) { b.Enqueue(b.ScanDialogs) },
+				OnStart: func(context.Context) { b.Enqueue(b.Startup) },
 			})
 		})
 	})
@@ -199,6 +206,30 @@ func login(ctx context.Context, cfg *config.Config, method string) error {
 			self.FirstName, self.LastName, self.ID, cfg.SessionPath())
 		return nil
 	})
+}
+
+// logUpdates пишет в debug-лог типы обновлений (без содержимого):
+// по ним видно, доходят ли сообщения от Telegram до программы.
+func logUpdates(ctx context.Context, log *slog.Logger, msg string, u tg.UpdatesClass) {
+	if !log.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	var types []string
+	switch u := u.(type) {
+	case *tg.Updates:
+		for _, x := range u.Updates {
+			types = append(types, x.TypeName())
+		}
+	case *tg.UpdatesCombined:
+		for _, x := range u.Updates {
+			types = append(types, x.TypeName())
+		}
+	case *tg.UpdateShort:
+		types = append(types, u.Update.TypeName())
+	default:
+		types = append(types, u.TypeName())
+	}
+	log.Debug(msg, "types", strings.Join(types, ","))
 }
 
 func testNames(cfg *config.Config, names []string) error {

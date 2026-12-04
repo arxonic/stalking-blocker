@@ -100,6 +100,13 @@ func TestStore(t *testing.T) {
 		t.Errorf("Stats = %+v, %v", st, err)
 	}
 
+	if err := s.DeleteAccount(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := s.GetAccount(ctx, 100); a != nil {
+		t.Error("DeleteAccount: аккаунт остался")
+	}
+
 	if err := s.AddEvent(ctx, 1, "blocked", "test"); err != nil {
 		t.Fatal(err)
 	}

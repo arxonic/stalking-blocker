@@ -181,6 +181,12 @@ func (s *Store) SetStatus(ctx context.Context, userID int64, status Status) erro
 	return nil
 }
 
+// DeleteAccount забывает решение по аккаунту. Сообщения и фото остаются.
+func (s *Store) DeleteAccount(ctx context.Context, userID int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM accounts WHERE user_id = ?`, userID)
+	return err
+}
+
 // HasMessage сообщает, сохранено ли уже сообщение.
 func (s *Store) HasMessage(ctx context.Context, userID int64, msgID int) (bool, error) {
 	var n int

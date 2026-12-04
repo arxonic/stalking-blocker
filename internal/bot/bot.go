@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 
 	"github.com/gotd/td/telegram/message"
@@ -102,12 +103,20 @@ func (b *Bot) OnNewMessage(_ context.Context, e tg.Entities, u *tg.UpdateNewMess
 	if !ok {
 		return nil // группы и каналы пока не обрабатываем
 	}
+	b.log.Debug("новое сообщение в личке", "peer_id", peer.UserID, "out", msg.Out, "msg_id", msg.ID)
 
-	if msg.Out {
-		if peer.UserID == b.selfID && strings.HasPrefix(msg.Message, "/") {
-			text := msg.Message
+	if peer.UserID == b.selfID {
+		// «Избранное». Флаг out здесь не проверяем: все сообщения в нём
+		// ваши. Пересланное сюда командой не считается.
+		text := strings.TrimSpace(msg.Message)
+		if _, fwd := msg.GetFwdFrom(); !fwd && strings.HasPrefix(text, "/") {
+			cmd, _, _ := strings.Cut(text, " ")
+			b.log.Info("получена команда", "command", cmd)
 			b.Enqueue(func(ctx context.Context) { b.handleCommand(ctx, text) })
 		}
+		return nil
+	}
+	if msg.Out {
 		return nil
 	}
 
@@ -148,6 +157,7 @@ func (b *Bot) trusted(u *tg.User) string {
 // handleIncoming принимает решение по входящему сообщению.
 func (b *Bot) handleIncoming(ctx context.Context, u *tg.User, msg *tg.Message) error {
 	if why := b.trusted(u); why != "" {
+		b.log.Info("сообщение не проверяется", "user_id", u.ID, "reason", why)
 		return nil
 	}
 	t := targetFromUser(u)
@@ -158,12 +168,15 @@ func (b *Bot) handleIncoming(ctx context.Context, u *tg.User, msg *tg.Message) e
 	if acc != nil {
 		switch acc.Status {
 		case store.StatusAllowed:
+			b.log.Info("сообщение не проверяется", "user_id", t.ID, "reason", "доверенный: "+acc.Reasons)
 			return nil
 		case store.StatusBlocked:
 			// Сообщение успело прийти до блокировки — сохраняем.
+			b.log.Info("сообщение от заблокированного сохранено", "user_id", t.ID)
 			_, err := b.saveMessage(ctx, t.ID, msg)
 			return err
 		case store.StatusQuarantine:
+			b.log.Info("сообщение от аккаунта в карантине, повторная оценка", "user_id", t.ID)
 			if _, err := b.saveMessage(ctx, t.ID, msg); err != nil {
 				b.log.Error("не удалось сохранить сообщение", "user_id", t.ID, "err", err)
 			}
@@ -192,6 +205,8 @@ func (b *Bot) handleIncoming(ctx context.Context, u *tg.User, msg *tg.Message) e
 		return fmt.Errorf("проверка истории: %w", err)
 	}
 	if out {
+		b.log.Info("сообщение не проверяется", "user_id", t.ID,
+			"reason", "в чате есть ваши сообщения; аккаунт запомнен как доверенный (сбросить: /forget id)")
 		return b.store.SaveAccount(ctx, store.Account{
 			UserID: t.ID, AccessHash: t.AccessHash, Status: store.StatusAllowed, Reasons: "есть ваши сообщения в чате",
 		})
@@ -284,8 +299,21 @@ func (b *Bot) block(ctx context.Context, t target, res scoring.Result, avatars [
 	return nil
 }
 
-// quarantine сохраняет аккаунт и переписку и спрашивает вас, что делать.
+// quarantine сохраняет аккаунт и переписку, выключает уведомления из чата
+// и спрашивает вас, что делать.
 func (b *Bot) quarantine(ctx context.Context, t target, res scoring.Result, avatars []avatar, dryRun bool) error {
+	var notes []string
+	// В режиме dry_run программа ничего не меняет в аккаунте.
+	if b.cfg.Actions.MuteQuarantine && !b.cfg.DryRun {
+		if err := b.setMuted(ctx, t.peer(), true); err != nil {
+			b.log.Warn("не удалось выключить уведомления", "user_id", t.ID, "err", err)
+			notes = append(notes, "выключить уведомления не удалось")
+		} else {
+			b.log.Info("уведомления выключены", "user_id", t.ID)
+			notes = append(notes, "уведомления из чата выключены")
+		}
+	}
+
 	reasons := res.Summary()
 	if dryRun {
 		reasons = "dry-run, был бы заблокирован: " + reasons
@@ -300,8 +328,29 @@ func (b *Bot) quarantine(ctx context.Context, t target, res scoring.Result, avat
 	if err != nil {
 		b.log.Error("не удалось сохранить переписку", "user_id", t.ID, "err", err)
 	}
-	b.notify(ctx, formatQuarantine(t, res, saved, photos, dryRun))
+	b.notify(ctx, formatQuarantine(t, res, saved, photos, dryRun, notes))
 	return nil
+}
+
+// setMuted выключает уведомления из чата навсегда или включает обратно.
+func (b *Bot) setMuted(ctx context.Context, peer tg.InputPeerClass, muted bool) error {
+	_, err := b.api.AccountUpdateNotifySettings(ctx, &tg.AccountUpdateNotifySettingsRequest{
+		Peer:     &tg.InputNotifyPeer{Peer: peer},
+		Settings: muteSettings(muted),
+	})
+	return err
+}
+
+func muteSettings(muted bool) tg.InputPeerNotifySettings {
+	var s tg.InputPeerNotifySettings
+	if muted {
+		s.SetMuteUntil(math.MaxInt32) // так клиенты Telegram выключают звук «навсегда»
+	} else {
+		// SetMuteUntil выставляет флаг поля и для нуля; без флага Telegram
+		// не поменял бы настройку, а 0 означает «звук включён».
+		s.SetMuteUntil(0)
+	}
+	return s
 }
 
 func (b *Bot) event(ctx context.Context, userID int64, kind, details string) {
@@ -312,6 +361,10 @@ func (b *Bot) event(ctx context.Context, userID int64, kind, details string) {
 
 // notify пишет в «Избранное».
 func (b *Bot) notify(ctx context.Context, text string) {
+	// Ответ не должен выглядеть как команда, иначе бот ответит сам себе.
+	if strings.HasPrefix(text, "/") {
+		text = "› " + text
+	}
 	const limit = 4000 // у Telegram лимит 4096 символов
 	if r := []rune(text); len(r) > limit {
 		text = string(r[:limit]) + "…"

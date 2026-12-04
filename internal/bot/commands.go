@@ -16,7 +16,8 @@ const helpText = `Команды (пишите их в «Избранное»):
 /stats — сводка и последние заблокированные
 /test <имя> — проверить, сработают ли правила на имя
 /block <id> — заблокировать аккаунт из карантина
-/allow <id> — доверять аккаунту (и разблокировать, если заблокирован)
+/allow <id> — доверять аккаунту: разблокировать, если заблокирован, и включить уведомления из чата
+/forget <id> — забыть решение по аккаунту: следующее сообщение от него будет проверено заново
 /import — взять из чёрного списка Telegram аккаунты, которые вы блокировали раньше, если имя подходит под правила: их фото начнут узнаваться
 /import <id> — взять из чёрного списка конкретный аккаунт, даже если имя не подходит
 /help — эта справка`
@@ -42,6 +43,8 @@ func (b *Bot) handleCommand(ctx context.Context, text string) {
 		reply, err = b.cmdAllow(ctx, args)
 	case "/import":
 		reply, err = b.cmdImport(ctx, args)
+	case "/forget":
+		reply, err = b.cmdForget(ctx, args)
 	default:
 		return
 	}
@@ -159,7 +162,42 @@ func (b *Bot) cmdAllow(ctx context.Context, args string) (string, error) {
 		return "", err
 	}
 	b.event(ctx, id, "allowed", "вручную (/allow), было: "+string(acc.Status))
-	return reply, nil
+	return reply + b.unmute(ctx, acc), nil
+}
+
+// unmute включает уведомления из чата, который программа могла заглушить
+// (аккаунт был в карантине), и возвращает приписку к ответу на команду.
+func (b *Bot) unmute(ctx context.Context, acc *store.Account) string {
+	if acc.Status != store.StatusQuarantine && acc.Status != store.StatusBlocked {
+		return ""
+	}
+	const manual = "\nВключить уведомления из чата не удалось: включите их вручную."
+	if acc.AccessHash == 0 {
+		return manual
+	}
+	peer := &tg.InputPeerUser{UserID: acc.UserID, AccessHash: acc.AccessHash}
+	if err := b.setMuted(ctx, peer, false); err != nil {
+		b.log.Warn("не удалось включить уведомления", "user_id", acc.UserID, "err", err)
+		return manual
+	}
+	return "\nУведомления из чата включены."
+}
+
+func (b *Bot) cmdForget(ctx context.Context, args string) (string, error) {
+	acc, err := b.accountArg(ctx, args, "/forget")
+	if err != nil {
+		return "", err
+	}
+	if acc.Status == store.StatusBlocked {
+		return "", fmt.Errorf("%d заблокирован: чтобы разблокировать, используйте /allow %d", acc.UserID, acc.UserID)
+	}
+	if err := b.store.DeleteAccount(ctx, acc.UserID); err != nil {
+		return "", err
+	}
+	b.event(ctx, acc.UserID, "forgotten", "вручную (/forget), было: "+string(acc.Status))
+	return fmt.Sprintf("Решение по %d (%s) забыто: следующее сообщение от него будет проверено заново.\n"+
+		"Если вы ему когда-то писали, он снова попадёт в доверенные — сначала удалите чат с ним у себя.",
+		acc.UserID, acc.Status) + b.unmute(ctx, acc), nil
 }
 
 func (b *Bot) accountArg(ctx context.Context, args, cmd string) (*store.Account, error) {

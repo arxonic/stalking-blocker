@@ -2,17 +2,31 @@ package bot
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/gotd/td/tg"
 )
 
-// ScanDialogs проверяет чаты, куда писали, пока программа не работала:
+// Startup проверяет пропущенные чаты и сообщает в «Избранное», что
+// программа запущена: заодно это проверка, что отправка работает.
+func (b *Bot) Startup(ctx context.Context) {
+	checked := b.scanDialogs(ctx)
+	text := fmt.Sprintf("✅ Блокировщик запущен.\nПроверено чатов с новыми сообщениями за %d дн.: %d.\nКоманды: /help",
+		b.cfg.StartupScanDays, checked)
+	if b.cfg.DryRun {
+		text += "\n\nРежим dry_run: никого не блокирую, только сообщаю."
+	}
+	b.notify(ctx, text)
+}
+
+// scanDialogs проверяет чаты, куда писали, пока программа не работала:
 // основной список и архив (туда попадают новые чаты от незнакомцев, если
-// включена соответствующая настройка приватности).
-func (b *Bot) ScanDialogs(ctx context.Context) {
+// включена соответствующая настройка приватности). Возвращает число
+// проверенных чатов.
+func (b *Bot) scanDialogs(ctx context.Context) int {
 	if b.cfg.StartupScanDays == 0 {
-		return
+		return 0
 	}
 	since := time.Now().AddDate(0, 0, -b.cfg.StartupScanDays)
 	checked := 0
@@ -67,6 +81,7 @@ func (b *Bot) ScanDialogs(ctx context.Context) {
 		}
 	}
 	b.log.Info("проверка чатов при запуске завершена", "checked", checked, "days", b.cfg.StartupScanDays)
+	return checked
 }
 
 func unpackDialogs(res tg.MessagesDialogsClass) ([]tg.DialogClass, []tg.MessageClass, []tg.UserClass) {

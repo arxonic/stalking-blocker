@@ -21,7 +21,7 @@ func formatBlocked(t target, res scoring.Result, saved, photos int, notes []stri
 	return sb.String()
 }
 
-func formatQuarantine(t target, res scoring.Result, saved, photos int, dryRun bool) string {
+func formatQuarantine(t target, res scoring.Result, saved, photos int, dryRun bool, notes []string) string {
 	var sb strings.Builder
 	if dryRun {
 		sb.WriteString("🧪 Был бы заблокирован (dry_run включён)\n\n")
@@ -31,6 +31,9 @@ func formatQuarantine(t target, res scoring.Result, saved, photos int, dryRun bo
 	writeAccount(&sb, t)
 	writeReasons(&sb, res)
 	writeSaved(&sb, saved, photos)
+	for _, n := range notes {
+		fmt.Fprintf(&sb, "%s\n", capitalize(n))
+	}
 	fmt.Fprintf(&sb, "\nЗаблокировать: /block %d\nДоверять: /allow %d", t.ID, t.ID)
 	return sb.String()
 }

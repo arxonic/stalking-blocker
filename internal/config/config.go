@@ -49,6 +49,8 @@ type Telegram struct {
 type Actions struct {
 	ReportSpam bool `yaml:"report_spam"`
 	Archive    bool `yaml:"archive"`
+	// MuteQuarantine выключает уведомления из чатов аккаунтов в карантине.
+	MuteQuarantine bool `yaml:"mute_quarantine"`
 }
 
 type Evidence struct {
@@ -105,6 +107,7 @@ func Load(path string) (*Config, error) {
 func defaults() *Config {
 	c := &Config{StartupScanDays: 3}
 	c.Actions.Archive = true
+	c.Actions.MuteQuarantine = true
 	c.Evidence = Evidence{DownloadMedia: true, MaxMediaMB: 50, HistoryLimit: 1000}
 	c.Scoring.BlockThreshold = 80
 	c.Scoring.QuarantineThreshold = 40
